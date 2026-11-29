@@ -1,20 +1,18 @@
 ﻿from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
-import redis
 import structlog
 from fastapi import FastAPI
+from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import JSONResponse, Response
 
-# 1. Імпортуємо наш роутер авторизації
-# ✅ Правильно
-from app.api import api_router as auth_router
+from app.api import api_router
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
-from app.database.redis import close_redis, create_redis_client
+from app.database.cash import close_redis, create_redis_client
 from app.database.session import engine
 from app.middlewares import setup_middlewares
 
@@ -28,21 +26,14 @@ logger = structlog.get_logger()
 async def lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
     async_redis_client = create_redis_client()
     application.state.redis = async_redis_client
-    redis_client = redis.Redis.from_url(
-        settings.redis_url,
-        decode_responses=True,
-        socket_connect_timeout=2,
-        socket_timeout=2,
-    )
-
     logger.info("application_started")
 
-    yield
-
-    redis_client.close()
-    await close_redis(async_redis_client)
-    await engine.dispose()
-    logger.info("application_stopped")
+    try:
+        yield
+    finally:
+        await close_redis(async_redis_client)
+        await engine.dispose()
+        logger.info("application_stopped")
 
 
 app = FastAPI(
@@ -53,29 +44,19 @@ app = FastAPI(
 
 register_exception_handlers(app)
 setup_middlewares(app)
-
-# 2. Обов'язково підключаємо роутер до додатка!
-app.include_router(auth_router)
+app.include_router(api_router)
 
 
 @app.get("/health")
-def health() -> Response:
+async def health() -> Response:
     try:
-        with engine.connect() as connection: # type: ignore
-            connection.execute(text("SELECT 1")) # type: ignore
+        async with engine.connect() as connection:
+            await connection.execute(text("SELECT 1"))
 
-        redis_client = redis.Redis.from_url(
-            settings.redis_url,
-            decode_responses=True,
-            socket_connect_timeout=2,
-            socket_timeout=2,
-        )
-        try:
-            redis_client.ping()
-        finally:
-            redis_client.close()
-
-    except (SQLAlchemyError, redis.RedisError, OSError):
+        redis_client = getattr(app.state, "redis", None)
+        if redis_client is not None:
+            await redis_client.ping()
+    except (SQLAlchemyError, RedisError, OSError):
         logger.warning("health_check_failed")
         return JSONResponse(
             status_code=503,

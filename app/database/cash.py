@@ -9,9 +9,11 @@ from app.core.config import get_settings
 
 
 def create_redis_client() -> Redis[str]:
+    settings = get_settings()
     return Redis.from_url(
-        get_settings().redis_url,
+        settings.redis_url,
         decode_responses=True,
+        max_connections=settings.redis_max_connections,
     )
 
 

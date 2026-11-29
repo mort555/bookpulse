@@ -1,7 +1,8 @@
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from app.models.user import User
 from app.repository.base import BaseRepository
 from app.schemas.user import UserCreationSchema
-from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class UserRepository(BaseRepository[User]):
@@ -15,11 +16,15 @@ async def get_user_by_email(email: str, db: AsyncSession) -> User | None:
     return await UserRepository(db).get_by_email(email)
 
 
-async def create_user(data: UserCreationSchema, db: AsyncSession) -> User:
-    new_user = User(
-        username=data.username,
-        email=data.email,
-        hashed_password=data.password,
+async def create_user(body: UserCreationSchema, db: AsyncSession) -> User:
+    user = User(
+        username=body.username,
+        email=body.email,
+        hashed_password=body.password,
     )
-    return await UserRepository(db).create(new_user)
+    return await UserRepository(db).create(user)
 
+
+async def update_token(user: User, token: str | None, db: AsyncSession) -> None:
+    user.refresh_token = token  # type: ignore[attr-defined]
+    await db.commit()

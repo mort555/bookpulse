@@ -1,136 +1,132 @@
-from datetime import UTC, datetime, timedelta
+import pickle
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import bcrypt
-from app.core.config import get_settings
+from app.core.config import Settings, get_settings
+from app.database.cash import get_redis
 from app.database.session import get_db
 from app.models.user import User
 from app.repository.user import get_user_by_email
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
-from jose import JWTError, jwt  # type: ignore[import-untyped]
+from jose import JWTError, jwt
+from passlib.context import CryptContext
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
-
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/auth/login")
-oauth2_token_dependency = Depends(oauth2_scheme)
-db_session_dependency = Depends(get_db)
 
 
 class Auth:
-    settings = get_settings()
-    SECRET_KEY = settings.jwt_secret_key
-    ALGORITHM = settings.jwt_algorithm
-    ACCESS_TOKEN_EXPIRE_MINUTES = settings.access_token_expire_minutes
-    REFRESH_TOKEN_EXPIRE_DAYS = settings.refresh_token_expire_days
-    EMAIL_TOKEN_EXPIRE_DAYS = settings.email_token_expire_days
+    pwd_context: CryptContext = CryptContext(schemes=["argon2"], deprecated="auto")
+    settings: Settings = get_settings()
+    SECRET_KEY: str = settings.jwt_secret_key
+    ALGORITHM: str = settings.jwt_algorithm
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = settings.access_token_expire_minutes
+    REFRESH_TOKEN_EXPIRE_DAYS: int = settings.refresh_token_expire_days
+    EMAIL_TOKEN_EXPIRE_DAYS: int = settings.email_token_expire_days
+    oauth2_scheme: OAuth2PasswordBearer = OAuth2PasswordBearer(
+        tokenUrl="api/auth/login"
+    )
 
-    def verify_password(self, plain_password: str, hashed_password: str) -> bool:
-        return bcrypt.checkpw(
-            plain_password.encode("utf-8")[:72],
-            hashed_password.encode("utf-8"),
-        )
+    def verify_password(self, plan_password: str, hashed_password: str) -> bool:
+        return self.pwd_context.verify(plan_password, hashed_password)
 
     def get_password_hash(self, password: str) -> str:
-        return bcrypt.hashpw(
-            password.encode("utf-8")[:72],
-            bcrypt.gensalt(),
-        ).decode("utf-8")
+        return self.pwd_context.hash(password)
 
+    
     def _create_token(
-        self, data: dict[str, Any], expires_delta: timedelta, scope: str
+        self, email: dict[str, Any], expires_delta: timedelta, scope: str
     ) -> str:
-        to_encode = data.copy()
-        expire = datetime.now(UTC) + expires_delta
-        to_encode.update(
-            {
-                "iat": datetime.now(UTC),
-                "exp": expire,
-                "scope": scope,
-            }
-        )
-        token: str = jwt.encode(
-            to_encode, self.SECRET_KEY, algorithm=self.ALGORITHM
-        )
-        return token
+        to_encode = email.copy()
+        expire = datetime.now(timezone.utc) + expires_delta
+        to_encode.update({
+            "iat": datetime.now(timezone.utc),
+            "exp": expire,
+            "scope": scope
+        })
+        return jwt.encode(to_encode, self.SECRET_KEY, algorithm=self.ALGORITHM)
 
     def _decode_token(
         self, token: str, expected_scope: str | None = None
     ) -> dict[str, Any]:
         try:
-            payload: dict[str, Any] = jwt.decode(
-                token, self.SECRET_KEY, algorithms=[self.ALGORITHM]
-            )
+            payload = jwt.decode(token, self.SECRET_KEY, algorithms=[self.ALGORITHM])
             if expected_scope and payload.get("scope") != expected_scope:
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     detail="Invalid scope for token",
-                    headers={"WWW-Authenticate": "Bearer"},
                 )
             return payload
-        except JWTError as exc:
+        except JWTError:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Could not validate credentials",
-                headers={"WWW-Authenticate": "Bearer"},
-            ) from exc
+        )
 
-    async def create_access_token(self, data: dict[str, Any]) -> str:
+    async def create_access_token(self, email: dict[str, Any]) -> str:
         return self._create_token(
-            data=data,
+            email=email,
             expires_delta=timedelta(minutes=self.ACCESS_TOKEN_EXPIRE_MINUTES),
             scope="access_token",
         )
 
-    async def create_refresh_token(self, data: dict[str, Any]) -> str:
+    async def create_refresh_token(self, email: dict[str, Any]) -> str:
         return self._create_token(
-            data=data,
+            email=email,
             expires_delta=timedelta(days=self.REFRESH_TOKEN_EXPIRE_DAYS),
             scope="refresh_token",
-        )
+    )
 
-    async def create_email_token(self, data: dict[str, Any]) -> str:
+    async def create_email_token(self, email: dict[str, Any]) -> str:
         return self._create_token(
-            data=data,
+            email=email,
             expires_delta=timedelta(days=self.EMAIL_TOKEN_EXPIRE_DAYS),
             scope="email_token",
         )
 
     async def decode_email_token(self, token: str) -> str:
         payload = self._decode_token(token, expected_scope="email_token")
-        subject = payload.get("sub")
-        if not isinstance(subject, str) or not subject:
-            raise self._invalid_credentials()
-        return subject
+        return payload["sub"]
+
 
     async def decode_refresh_token(self, refresh_token: str) -> str:
         payload = self._decode_token(refresh_token, expected_scope="refresh_token")
-        subject = payload.get("sub")
-        if not isinstance(subject, str) or not subject:
-            raise self._invalid_credentials()
-        return subject
+        return payload["sub"]
 
     async def authenticate_user(
         self,
-        token: str = oauth2_token_dependency,
-        db: AsyncSession = db_session_dependency,
+        token: str = Depends(oauth2_scheme),
+        db: AsyncSession = Depends(get_db),
+        redis: Redis[str] = Depends(get_redis),
     ) -> User:
-        payload = self._decode_token(token, expected_scope="access_token")
-        email = payload.get("sub")
-        if not isinstance(email, str) or not email:
-            raise self._invalid_credentials()
-
-        user = await get_user_by_email(email, db)
-        if user is None or not user.is_active:
-            raise self._invalid_credentials()
-        return user
-
-    @staticmethod
-    def _invalid_credentials() -> HTTPException:
-        return HTTPException(
+        credentials_exception = HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",
             headers={"WWW-Authenticate": "Bearer"},
         )
+        try:
+            payload = jwt.decode(token, self.SECRET_KEY, algorithms=[self.ALGORITHM])
+            if payload["scope"] == "access_token":
+                email = payload["sub"]
+                if email is None:
+                    raise credentials_exception
+            else:
+                raise credentials_exception
+        except JWTError:
+            raise credentials_exception
+        user = await redis.get(f"user:{email}")
+        if user is None:
+            user = await get_user_by_email(email, db)
+            if user is None:
+                raise credentials_exception
+            await redis.set(f"user:{email}", pickle.dumps(user))
+            await redis.expire(f"user:{email}", 900)
+        else:
+            user = pickle.loads(user if isinstance(user, bytes) else user.encode())
+        
+
+        return user
+
 
 
 auth_service = Auth()

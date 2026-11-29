@@ -23,7 +23,7 @@ class Settings(BaseSettings):
 
     # Redis
     redis_url: str = Field(default="redis://localhost:6379/0", repr=False)
-
+    redis_max_connections: int = 20 
     # JWT Auth settings
     jwt_secret_key: str = Field(
         default="change-this-secret-key-in-production",
