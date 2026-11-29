@@ -8,7 +8,7 @@ from redis.asyncio import Redis
 from app.core.config import get_settings
 
 
-def create_redis_client() -> Redis[str]:
+def create_redis_client() -> Redis: #type:ignore
     settings = get_settings()
     return Redis.from_url(
         settings.redis_url,
@@ -17,9 +17,9 @@ def create_redis_client() -> Redis[str]:
     )
 
 
-async def get_redis(request: Request) -> Redis[str]:
-    return cast(Redis[str], request.app.state.redis)
+async def get_redis(request: Request) -> Redis: # type: ignore
+    return cast(Redis, request.app.state.redis) # type: ignore
 
 
-async def close_redis(redis_client: Redis[str]) -> None:
+async def close_redis(redis_client: Redis) -> None: # type: ignore
     await redis_client.aclose()  # type: ignore[attr-defined]

@@ -1,8 +1,9 @@
-from sqlalchemy.ext.asyncio import AsyncSession
-
+from app.core.config import get_settings
 from app.models.user import User
 from app.repository.base import BaseRepository
 from app.schemas.user import UserCreationSchema
+from redis.asyncio import Redis
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class UserRepository(BaseRepository[User]):
@@ -25,6 +26,13 @@ async def create_user(body: UserCreationSchema, db: AsyncSession) -> User:
     return await UserRepository(db).create(user)
 
 
-async def update_token(user: User, token: str | None, db: AsyncSession) -> None:
-    user.refresh_token = token  # type: ignore[attr-defined]
+async def update_token(
+    user: User, token: str | None, db: AsyncSession, redis: Redis #type:ignore
+) -> None:
+    key = f"refresh_token:{user.email}"
+    if token is None:
+        await redis.delete(key)
+    else:
+        ttl = get_settings().refresh_token_expire_days * 24 * 60 * 60
+        await redis.set(key, token, ex=ttl)
     await db.commit()

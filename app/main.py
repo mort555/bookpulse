@@ -12,7 +12,7 @@ from app.api import api_router
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
-from app.database.cash import close_redis, create_redis_client
+from app.database.cash import close_redis, create_redis_client #type: ignore 
 from app.database.session import engine
 from app.middlewares import setup_middlewares
 
@@ -24,7 +24,7 @@ logger = structlog.get_logger()
 
 @asynccontextmanager
 async def lifespan(application: FastAPI) -> AsyncGenerator[None, None]:
-    async_redis_client = create_redis_client()
+    async_redis_client = create_redis_client()  # type: ignore
     application.state.redis = async_redis_client
     logger.info("application_started")
 

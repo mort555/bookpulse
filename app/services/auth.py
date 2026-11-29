@@ -1,9 +1,11 @@
+import base64
 import pickle
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from app.core.config import Settings, get_settings
-from app.database.cash import get_redis
+from app.database.cash import get_redis  # type: ignore
 from app.database.session import get_db
 from app.models.user import User
 from app.repository.user import get_user_by_email
@@ -44,6 +46,7 @@ class Auth:
             "exp": expire,
             "scope": scope
         })
+        to_encode["jti"] = secrets.token_urlsafe(16)
         return jwt.encode(to_encode, self.SECRET_KEY, algorithm=self.ALGORITHM)
 
     def _decode_token(
@@ -97,7 +100,7 @@ class Auth:
         self,
         token: str = Depends(oauth2_scheme),
         db: AsyncSession = Depends(get_db),
-        redis: Redis[str] = Depends(get_redis),
+        redis: Redis = Depends(get_redis), # type: ignore
     ) -> User:
         credentials_exception = HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -114,15 +117,16 @@ class Auth:
                 raise credentials_exception
         except JWTError:
             raise credentials_exception
-        user = await redis.get(f"user:{email}")
+        user = await redis.get(f"user:{email}") # type: ignore
         if user is None:
             user = await get_user_by_email(email, db)
             if user is None:
                 raise credentials_exception
-            await redis.set(f"user:{email}", pickle.dumps(user))
+            cached_user = base64.b64encode(pickle.dumps(user)).decode("ascii")
+            await redis.set(f"user:{email}", cached_user)
             await redis.expire(f"user:{email}", 900)
         else:
-            user = pickle.loads(user if isinstance(user, bytes) else user.encode())
+            user = pickle.loads(base64.b64decode(user)) # type: ignore
         
 
         return user

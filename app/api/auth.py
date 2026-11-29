@@ -4,9 +4,11 @@ from fastapi.security import (
     HTTPBearer,
     OAuth2PasswordRequestForm,
 )
+from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import logger as log
+from app.database.cash import get_redis # type: ignore
 from app.database.session import get_db
 from app.repository import user as repositories_users
 from app.schemas.user import TokenSchema, UserCreationSchema, UserResponseSchema
@@ -35,7 +37,9 @@ async def signup(
 
 @auth_router.post("/login", response_model=TokenSchema)
 async def login(
-    body: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(get_db)
+    body: OAuth2PasswordRequestForm = Depends(),
+    db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis), # type: ignore
 ):
     user = await repositories_users.get_user_by_email(body.username, db)
     if user is None:
@@ -54,7 +58,7 @@ async def login(
     # Generate JWT
     access_token = await auth_service.create_access_token(email={"sub": user.email})
     refresh_token = await auth_service.create_refresh_token(email={"sub": user.email})
-    await repositories_users.update_token(user, refresh_token, db)
+    await repositories_users.update_token(user, refresh_token, db, redis) # type: ignore
     return {
         "access_token": access_token,
         "refresh_token": refresh_token,
@@ -66,20 +70,22 @@ async def login(
 async def refresh_token(
     credentials: HTTPAuthorizationCredentials = Depends(get_refresh_token),
     db: AsyncSession = Depends(get_db),
+    redis: Redis = Depends(get_redis), # type: ignore
 ):
     token = credentials.credentials
     email = await auth_service.decode_refresh_token(token)
     user = await repositories_users.get_user_by_email(email, db)
-    if user is None or getattr(user, "refresh_token", None) != token:
+    stored_token = await redis.get(f"refresh_token:{email}") # type: ignore
+    if user is None or stored_token != token:
         if user is not None:
-            await repositories_users.update_token(user, None, db)
+            await repositories_users.update_token(user, None, db, redis) # type: ignore
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token"
         )
 
     access_token = await auth_service.create_access_token(email={"sub": email})
     new_refresh_token = await auth_service.create_refresh_token(email={"sub": email})
-    await repositories_users.update_token(user, new_refresh_token, db)
+    await repositories_users.update_token(user, new_refresh_token, db, redis) # type: ignore
     return {
         "access_token": access_token,
         "refresh_token": new_refresh_token,
