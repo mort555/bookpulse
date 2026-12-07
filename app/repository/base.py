@@ -1,7 +1,8 @@
+from app.core.exceptions import EntityAlreadyExistsError
 from app.database.base import Base
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.exceptions import EntityAlreadyExistsError
+
 
 class BaseRepository[ModelType: Base]:
     model: type[ModelType]
@@ -33,7 +34,6 @@ class BaseRepository[ModelType: Base]:
             return obj
         except Exception as err:
             raise EntityAlreadyExistsError from err
-            
 
     async def update(self, obj: ModelType) -> ModelType:
         await self.db.commit()

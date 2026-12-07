@@ -1,187 +1,96 @@
 import argparse
-import logging
+import asyncio
 import random
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
 
-from app.database.session import SessionFactory
-from sqlalchemy import text
-from sqlalchemy.orm import Session
+from sqlalchemy import insert
 
-# Додаємо корінь проєкту до шляху пошуку імпортів
-root_dir = Path(__file__).resolve().parent.parent
-sys.path.append(str(root_dir))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app.database.session import AsyncSessionLocal, engine
+from app.models import Category, MarketPrice, Product
 
-logging.basicConfig(
-    level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s"
-)
-logger = logging.getLogger(__name__)
+BATCH_SIZE = 10_000
+CATEGORY_NAMES = ("Fiction", "Sci-Fi", "Non-Fiction")
 
 
-def seed_data(products_count: int, history_days: int, total_rows: int, seed: int):
-    logger.info(
-        "Starting seeding with parameters: products=%d, history_days=%d, rows=%d," \
-        "seed=%d",
-        products_count,
-        history_days,
-        total_rows,
-        seed,
-    )
+async def seed_data(
+    products_count: int,
+    history_days: int,
+    total_rows: int,
+    seed: int,
+) -> None:
+    rng = random.Random(seed)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    start_date = now - timedelta(days=history_days)
+    history_seconds = history_days * 24 * 60 * 60
 
-    random.seed(seed)
-
-    db: Session = SessionFactory()
-    try:
-        logger.info("Ensuring base categories and suppliers exist...")
-
-        db.execute(
-            text("""
-            INSERT INTO categories (name, slug) 
-            VALUES ('Fiction', 'fiction'), ('Sci-Fi', 'sci-fi'), ('Non-Fiction',
-            'non-fiction')
-            ON CONFLICT (name) DO NOTHING;
-        """)
-        )
-
-        db.execute(
-            text("""
-            INSERT INTO suppliers (name, website_url, is_active) 
-            VALUES ('Default Supplier', 'https://example.com', true)
-            ON CONFLICT (name) DO NOTHING;
-        """)
-        )
-        db.commit()
-
-        category_ids = [
-            row[0] for row in db.execute(text("SELECT id FROM categories;")).fetchall()
+    async with AsyncSessionLocal.begin() as session:
+        categories = [
+            Category(name=name, slug=name.lower().replace(" ", "-"))
+            for name in CATEGORY_NAMES
         ]
-        if not category_ids:
-            raise ValueError("No categories found in database.")
+        session.add_all(categories)
+        await session.flush()
 
-        logger.info("Generating products...")
-        existing_products = db.execute(text("SELECT id FROM products;")).fetchall()
-
-        if len(existing_products) < products_count:
-            products_to_create = products_count - len(existing_products)
-            batch_products: list[dict[str, Any]] = []
-            for i in range(products_to_create):
-                idx = len(existing_products) + i + 1
-                batch_products.append(
-                    {
-                        "upc": f"UPC-{seed}-{idx:06d}",
-                        "title": f"Book Title {idx} ({random.choice(['Alpha', 'Beta',
-                        'Gamma', 'Delta'])})",
-                        "category_id": random.choice(category_ids),
-                        "description": f"Auto-generated description for book {idx}",
-                        "rating": random.randint(1, 5),
-                        "image_url": "https://example.com/image.jpg",
-                        "source_url": "https://example.com/source",
-                    }
-                )
-
-            db.execute(
-                text("""
-                    INSERT INTO products (upc, title, category_id, description, rating,
-                    image_url, source_url)
-                    VALUES (:upc, :title, :category_id, :description, :rating,
-                    :image_url, :source_url)
-                    ON CONFLICT (upc) DO NOTHING;
-                """),
-                batch_products,
+        products = [
+            Product(
+                upc=f"DEMO-{seed}-{index:06d}",
+                title=f"Demo Book {index:06d}",
+                category_id=categories[index % len(categories)].id,
+                description=f"Demo book {index:06d}",
+                rating=rng.randint(1, 5),
             )
-            db.commit()
-
-        product_ids = [
-            row[0] for row in db.execute(text("SELECT id FROM products;")).fetchall()
+            for index in range(1, products_count + 1)
         ]
-        logger.info("Total available products in DB: %d", len(product_ids))
+        session.add_all(products)
+        await session.flush()
 
-        logger.info("Generating market price history...")
-        now = datetime.now(UTC)
-        start_date = now - timedelta(days=history_days)
-
-        batch_size = 50000
-        inserted_rows = 0
-
-        while inserted_rows < total_rows:
-            current_batch_size = min(batch_size, total_rows - inserted_rows)
-            price_batch: list[dict[str, Any]] = []
-
-            for _ in range(current_batch_size):
-                prod_id = random.choice(product_ids)
-                random_seconds = random.randint(0, history_days * 24 * 3600)
-                scraped_at = start_date + timedelta(seconds=random_seconds)
-
-                price_excl = round(random.uniform(10.0, 500.0), 2)
-                tax = round(price_excl * 0.2, 2)
-                price_incl = round(price_excl + tax, 2)
-                in_stock = random.randint(0, 50)
-
-                price_batch.append(
+        product_ids = [product.id for product in products]
+        for batch_start in range(0, total_rows, BATCH_SIZE):
+            batch_size = min(BATCH_SIZE, total_rows - batch_start)
+            price_rows = []
+            for _ in range(batch_size):
+                price_excl_tax = round(rng.uniform(10.0, 500.0), 2)
+                tax = round(price_excl_tax * 0.2, 2)
+                price_rows.append(
                     {
-                        "product_id": prod_id,
-                        "price_incl_tax": price_incl,
-                        "price_excl_tax": price_excl,
+                        "product_id": rng.choice(product_ids),
+                        "price_incl_tax": round(price_excl_tax + tax, 2),
+                        "price_excl_tax": price_excl_tax,
                         "tax": tax,
-                        "in_stock": in_stock,
-                        "scraped_at": scraped_at,
+                        "in_stock": rng.randint(0, 50),
+                        "scraped_at": start_date
+                        + timedelta(seconds=rng.randrange(history_seconds)),
                     }
                 )
+            await session.execute(insert(MarketPrice), price_rows)
 
-            db.execute(
-                text("""
-                    INSERT INTO market_prices (product_id, price_incl_tax,
-                    price_excl_tax,tax, in_stock, scraped_at)
-                    VALUES (:product_id, :price_incl_tax, :price_excl_tax, :tax,
-                    :in_stock,:scraped_at)
-                """),
-                price_batch,
-            )
-            db.commit()
-            inserted_rows += current_batch_size
-            logger.info("Inserted %d/%d rows...", inserted_rows, total_rows)
+    await engine.dispose()
 
-        logger.info("Seeding completed successfully!")
 
-    except Exception as e:
-        db.rollback()
-        logger.error("Error during seeding: %s", e)
-        raise
-    finally:
-        db.close()
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="Generate demo data for performance benchmarks."
+    )
+    parser.add_argument("--products", type=int, default=1000)
+    parser.add_argument("--history-days", type=int, default=90)
+    parser.add_argument("--rows", type=int, default=100_000)
+    parser.add_argument("--seed", type=int, default=42)
+    args = parser.parse_args()
+
+    asyncio.run(
+        seed_data(
+            products_count=args.products,
+            history_days=args.history_days,
+            total_rows=args.rows,
+            seed=args.seed,
+        ),
+        loop_factory=asyncio.SelectorEventLoop,
+    )
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Seed demo data for bookpulse performance tests."
-    )
-    parser.add_argument(
-        "--products", type=int, default=1000, help="Number of products to generate"
-    )
-    parser.add_argument(
-        "--history-days",
-        type=int,
-        default=90,
-        help="Number of history days for prices",
-    )
-    parser.add_argument(
-        "--rows",
-        type=int,
-        default=1000000,
-        help="Total rows of market prices to generate",
-    )
-    parser.add_argument(
-        "--seed", type=int, default=42, help="Random seed for reproducibility"
-    )
-
-    args = parser.parse_args()
-
-    seed_data(
-        products_count=args.products,
-        history_days=args.history_days,
-        total_rows=args.rows,
-        seed=args.seed,
-    )
+    main()

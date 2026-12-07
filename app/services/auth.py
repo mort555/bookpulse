@@ -1,10 +1,11 @@
 import base64
 import pickle
 import secrets
-from datetime import datetime, timedelta, timezone
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Annotated, Any
 
 from app.core.config import Settings, get_settings
+from app.core.enum import TokenScope
 from app.database.cash import get_redis  # type: ignore
 from app.database.session import get_db
 from app.models.user import User
@@ -18,7 +19,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class Auth:
-    pwd_context: CryptContext = CryptContext(schemes=["argon2"], deprecated="auto")
+    pwd_context: CryptContext = CryptContext(
+        schemes=["argon2"],
+        deprecated="auto",
+        argon2__type="ID",
+        argon2__memory_cost=65536,
+        argon2__time_cost=3,
+        argon2__parallelism=4,
+        argon2__digest_size=32,
+        argon2__salt_size=16,
+    )
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
     settings: Settings = get_settings()
     SECRET_KEY: str = settings.jwt_secret_key
     ALGORITHM: str = settings.jwt_algorithm
@@ -35,17 +50,19 @@ class Auth:
     def get_password_hash(self, password: str) -> str:
         return self.pwd_context.hash(password)
 
-    
     def _create_token(
-        self, email: dict[str, Any], expires_delta: timedelta, scope: str
+        self, email: str, expires_delta: timedelta, scope: TokenScope
     ) -> str:
-        to_encode = email.copy()
-        expire = datetime.now(timezone.utc) + expires_delta
-        to_encode.update({
-            "iat": datetime.now(timezone.utc),
-            "exp": expire,
-            "scope": scope
-        })
+        to_encode: dict[str, Any] = {}
+        expire = datetime.now(UTC) + expires_delta
+        to_encode.update(
+            {
+                "iat": datetime.now(UTC),
+                "exp": expire,
+                "scope": scope,
+                "sub": email,
+            }
+        )
         to_encode["jti"] = secrets.token_urlsafe(16)
         return jwt.encode(to_encode, self.SECRET_KEY, algorithm=self.ALGORITHM)
 
@@ -60,77 +77,79 @@ class Auth:
                     detail="Invalid scope for token",
                 )
             return payload
-        except JWTError:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Could not validate credentials",
-        )
+        except JWTError as err:
+            raise self.credentials_exception from err
 
-    async def create_access_token(self, email: dict[str, Any]) -> str:
+    async def create_access_token(self, email: str) -> str:
         return self._create_token(
             email=email,
             expires_delta=timedelta(minutes=self.ACCESS_TOKEN_EXPIRE_MINUTES),
-            scope="access_token",
+            scope=TokenScope.ACCESS,
         )
 
-    async def create_refresh_token(self, email: dict[str, Any]) -> str:
+    async def create_refresh_token(self, email: str) -> str:
         return self._create_token(
             email=email,
             expires_delta=timedelta(days=self.REFRESH_TOKEN_EXPIRE_DAYS),
-            scope="refresh_token",
-    )
+            scope=TokenScope.REFRESH,
+        )
 
-    async def create_email_token(self, email: dict[str, Any]) -> str:
+    async def create_email_token(self, email: str) -> str:
         return self._create_token(
             email=email,
             expires_delta=timedelta(days=self.EMAIL_TOKEN_EXPIRE_DAYS),
-            scope="email_token",
+            scope=TokenScope.EMAIL,
         )
 
     async def decode_email_token(self, token: str) -> str:
         payload = self._decode_token(token, expected_scope="email_token")
-        return payload["sub"]
-
+        subject = payload.get("sub")
+        if not isinstance(subject, str):
+            raise self.credentials_exception
+        return subject
 
     async def decode_refresh_token(self, refresh_token: str) -> str:
-        payload = self._decode_token(refresh_token, expected_scope="refresh_token")
-        return payload["sub"]
+        payload = self._decode_token(refresh_token, expected_scope=TokenScope.REFRESH)
+        subject = payload.get("sub")
+        if not isinstance(subject, str):
+            raise self.credentials_exception
+        return subject
+
+    async def decode_access_token(self, access_token: str) -> str:
+        payload = self._decode_token(access_token, expected_scope=TokenScope.ACCESS)
+        subject = payload.get("sub")
+        if not isinstance(subject, str):
+            raise self.credentials_exception
+        return subject
 
     async def authenticate_user(
         self,
-        token: str = Depends(oauth2_scheme),
-        db: AsyncSession = Depends(get_db),
-        redis: Redis = Depends(get_redis), # type: ignore
+        token: Annotated[str, Depends(oauth2_scheme)],
+        db: Annotated[AsyncSession, Depends(get_db)],
+        redis: Redis = Depends(get_redis),  # type: ignore[type-arg]  # noqa: B008
     ) -> User:
-        credentials_exception = HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Could not validate credentials",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
         try:
             payload = jwt.decode(token, self.SECRET_KEY, algorithms=[self.ALGORITHM])
             if payload["scope"] == "access_token":
                 email = payload["sub"]
                 if email is None:
-                    raise credentials_exception
+                    raise self.credentials_exception
             else:
-                raise credentials_exception
-        except JWTError:
-            raise credentials_exception
-        user = await redis.get(f"user:{email}") # type: ignore
+                raise self.credentials_exception
+        except JWTError as err:
+            raise self.credentials_exception from err
+        user = await redis.get(f"user:{email}")  # type: ignore
         if user is None:
             user = await get_user_by_email(email, db)
             if user is None:
-                raise credentials_exception
+                raise self.credentials_exception
             cached_user = base64.b64encode(pickle.dumps(user)).decode("ascii")
             await redis.set(f"user:{email}", cached_user)
             await redis.expire(f"user:{email}", 900)
         else:
-            user = pickle.loads(base64.b64decode(user)) # type: ignore
-        
+            user = pickle.loads(base64.b64decode(user))  # type: ignore
 
         return user
-
 
 
 auth_service = Auth()

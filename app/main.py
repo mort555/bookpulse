@@ -1,4 +1,4 @@
-﻿from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 import structlog
@@ -12,7 +12,7 @@ from app.api import api_router
 from app.core.config import get_settings
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import configure_logging
-from app.database.cash import close_redis, create_redis_client #type: ignore 
+from app.database.cash import close_redis, create_redis_client  # type: ignore
 from app.database.session import engine
 from app.middlewares import setup_middlewares
 

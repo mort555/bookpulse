@@ -1,4 +1,5 @@
-from typing import Annotated
+from collections.abc import Callable, Coroutine
+from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
@@ -25,19 +26,19 @@ async def get_current_user(token: TokenDep, db: DbSessionDep) -> User:
     )
 
     # 1. Декодуємо токен та отримуємо email (sub)
-    email = await auth_service.decode_access_token(token) # type: ignore
+    email = await auth_service.decode_access_token(token)  # type: ignore
     if not email:
         raise credentials_exception
 
     # 2. Шукаємо користувача в базі даних через репозиторій
-    user = await repositories_users.get_user_by_email(email, db) # type: ignore
+    user: User | None = await repositories_users.get_user_by_email(email, db) # type: ignore
     if user is None or not user.is_active:
         raise credentials_exception
 
     return user
 
 
-def require_role(required_role: str):
+def require_role(required_role: str) -> Callable[..., Coroutine[Any, Any, User]]:
     """Фабрика залежностей для перевірки ролі користувача (RBAC)."""
 
     async def role_dependency(
