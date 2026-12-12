@@ -1,12 +1,13 @@
 from datetime import UTC, datetime
+from decimal import Decimal
 
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
-    Float,
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -28,9 +29,9 @@ class MarketPrice(Base):
         ForeignKey("scrape_runs.id", ondelete="SET NULL"), nullable=True
     )
 
-    price_incl_tax: Mapped[float] = mapped_column(Float, nullable=False)
-    price_excl_tax: Mapped[float] = mapped_column(Float, nullable=False)
-    tax: Mapped[float] = mapped_column(Float, nullable=False)
+    price_incl_tax: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    price_excl_tax: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
+    tax: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
 
     in_stock: Mapped[int] = mapped_column(Integer, nullable=False)
 

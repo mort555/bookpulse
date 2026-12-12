@@ -1,20 +1,16 @@
-import base64
-import pickle
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
 from app.core.config import Settings, get_settings
 from app.core.enum import TokenScope
-from app.database.cash import get_redis  # type: ignore
+from app.database.cache import RedisClient, get_redis
 from app.database.session import get_db
-from app.models.user import User
-from app.repository.user import get_user_by_email
+from app.schemas.user import UserResponseSchema
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
-from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -80,6 +76,12 @@ class Auth:
         except JWTError as err:
             raise self.credentials_exception from err
 
+    def _get_sub(self, payload: dict[str, Any]) -> str:
+        sub = payload.get("sub")
+        if not isinstance(sub, str):
+            raise self.credentials_exception
+        return sub
+
     async def create_access_token(self, email: str) -> str:
         return self._create_token(
             email=email,
@@ -103,52 +105,39 @@ class Auth:
 
     async def decode_email_token(self, token: str) -> str:
         payload = self._decode_token(token, expected_scope="email_token")
-        subject = payload.get("sub")
-        if not isinstance(subject, str):
-            raise self.credentials_exception
-        return subject
+        return self._get_sub(payload)
 
     async def decode_refresh_token(self, refresh_token: str) -> str:
         payload = self._decode_token(refresh_token, expected_scope=TokenScope.REFRESH)
-        subject = payload.get("sub")
-        if not isinstance(subject, str):
-            raise self.credentials_exception
-        return subject
+        return self._get_sub(payload)
 
     async def decode_access_token(self, access_token: str) -> str:
         payload = self._decode_token(access_token, expected_scope=TokenScope.ACCESS)
-        subject = payload.get("sub")
-        if not isinstance(subject, str):
-            raise self.credentials_exception
-        return subject
+        return self._get_sub(payload)
 
     async def authenticate_user(
         self,
         token: Annotated[str, Depends(oauth2_scheme)],
         db: Annotated[AsyncSession, Depends(get_db)],
-        redis: Redis = Depends(get_redis),  # type: ignore[type-arg]  # noqa: B008
-    ) -> User:
-        try:
-            payload = jwt.decode(token, self.SECRET_KEY, algorithms=[self.ALGORITHM])
-            if payload["scope"] == "access_token":
-                email = payload["sub"]
-                if email is None:
-                    raise self.credentials_exception
-            else:
-                raise self.credentials_exception
-        except JWTError as err:
-            raise self.credentials_exception from err
-        user = await redis.get(f"user:{email}")  # type: ignore
-        if user is None:
-            user = await get_user_by_email(email, db)
-            if user is None:
-                raise self.credentials_exception
-            cached_user = base64.b64encode(pickle.dumps(user)).decode("ascii")
-            await redis.set(f"user:{email}", cached_user)
-            await redis.expire(f"user:{email}", 900)
+        redis: Annotated[RedisClient, Depends(get_redis)],
+    ) -> UserResponseSchema:
+        email = await self.decode_access_token(token)
+        cache_key = f"user:{email}"
+        cached_user = await redis.get(cache_key)
+        if cached_user is not None:
+            user = UserResponseSchema.model_validate_json(cached_user)
         else:
-            user = pickle.loads(base64.b64decode(user))  # type: ignore
+            from app.repository.user import get_user_by_email
 
+            db_user = await get_user_by_email(email, db)
+            if db_user is None:
+                raise self.credentials_exception
+            user = UserResponseSchema.model_validate(db_user)
+            await redis.set(cache_key, user.model_dump_json(), ex=900)
+
+        if not user.is_active:
+            await redis.delete(cache_key)
+            raise self.credentials_exception
         return user
 
 

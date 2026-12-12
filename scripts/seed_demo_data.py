@@ -3,13 +3,12 @@ import asyncio
 import random
 import sys
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
-
-from sqlalchemy import insert
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.database.session import AsyncSessionLocal, engine
+from app.database.session import database_manager
 from app.models import Category, MarketPrice, Product
 
 BATCH_SIZE = 10_000
@@ -27,48 +26,50 @@ async def seed_data(
     start_date = now - timedelta(days=history_days)
     history_seconds = history_days * 24 * 60 * 60
 
-    async with AsyncSessionLocal.begin() as session:
-        categories = [
-            Category(name=name, slug=name.lower().replace(" ", "-"))
-            for name in CATEGORY_NAMES
-        ]
-        session.add_all(categories)
-        await session.flush()
+    try:
+        async with database_manager.session() as session:
+            categories = [
+                Category(name=name, slug=name.lower().replace(" ", "-"))
+                for name in CATEGORY_NAMES
+            ]
+            session.add_all(categories)
+            await session.flush()
 
-        products = [
-            Product(
-                upc=f"DEMO-{seed}-{index:06d}",
-                title=f"Demo Book {index:06d}",
-                category_id=categories[index % len(categories)].id,
-                description=f"Demo book {index:06d}",
-                rating=rng.randint(1, 5),
-            )
-            for index in range(1, products_count + 1)
-        ]
-        session.add_all(products)
-        await session.flush()
-
-        product_ids = [product.id for product in products]
-        for batch_start in range(0, total_rows, BATCH_SIZE):
-            batch_size = min(BATCH_SIZE, total_rows - batch_start)
-            price_rows = []
-            for _ in range(batch_size):
-                price_excl_tax = round(rng.uniform(10.0, 500.0), 2)
-                tax = round(price_excl_tax * 0.2, 2)
-                price_rows.append(
-                    {
-                        "product_id": rng.choice(product_ids),
-                        "price_incl_tax": round(price_excl_tax + tax, 2),
-                        "price_excl_tax": price_excl_tax,
-                        "tax": tax,
-                        "in_stock": rng.randint(0, 50),
-                        "scraped_at": start_date
-                        + timedelta(seconds=rng.randrange(history_seconds)),
-                    }
+            products = [
+                Product(
+                    upc=f"DEMO-{seed}-{index:06d}",
+                    title=f"Demo Book {index:06d}",
+                    category_id=categories[index % len(categories)].id,
+                    description=f"Demo book {index:06d}",
+                    rating=rng.randint(1, 5),
                 )
-            await session.execute(insert(MarketPrice), price_rows)
+                for index in range(1, products_count + 1)
+            ]
+            session.add_all(products)
+            await session.flush()
 
-    await engine.dispose()
+            product_ids = [product.id for product in products]
+            for batch_start in range(0, total_rows, BATCH_SIZE):
+                batch_size = min(BATCH_SIZE, total_rows - batch_start)
+                price_rows: list[MarketPrice] = []
+                for _ in range(batch_size):
+                    price_excl_tax = Decimal(f"{rng.uniform(10.0, 500.0):.2f}")
+                    tax = (price_excl_tax * Decimal("0.2")).quantize(Decimal("0.01"))
+                    price_rows.append(
+                        MarketPrice(
+                            product_id=rng.choice(product_ids),
+                            price_incl_tax=price_excl_tax + tax,
+                            price_excl_tax=price_excl_tax,
+                            tax=tax,
+                            in_stock=rng.randint(0, 50),
+                            scraped_at=start_date
+                            + timedelta(seconds=rng.randrange(history_seconds)),
+                        )
+                    )
+                session.add_all(price_rows)
+                await session.commit()
+    finally:
+        await database_manager.close()
 
 
 def main() -> None:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.database.session import AsyncSessionLocal, engine
+from app.database.session import database_manager
 from app.models.user import User
 from app.repository.user import UserRepository
 from app.schemas.user import UserCreationSchema
@@ -23,12 +23,12 @@ async def create_admin(username: str, email: str, password: str) -> User:
         password=auth_service.get_password_hash(password),
     )
     try:
-        async with AsyncSessionLocal() as db:
+        async with database_manager.session() as db:
             user = await UserRepository(db).create_admin(body, db)
         logger.info("Created admin user %s", user.email)
         return user
     finally:
-        await engine.dispose()
+        await database_manager.close()
 
 
 def main() -> None:

@@ -1,10 +1,12 @@
 from datetime import date
+from decimal import Decimal
 
 from sqlalchemy import (
     Date,
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     UniqueConstraint,
     text,
 )
@@ -39,6 +41,6 @@ class SupplierPrice(Base):
     supplier_price_upload_id: Mapped[int] = mapped_column(
         ForeignKey("supplier_price_uploads.id", ondelete="CASCADE"), nullable=False
     )
-    purchase_price: Mapped[float] = mapped_column(nullable=False)
+    purchase_price: Mapped[Decimal] = mapped_column(Numeric(10, 2), nullable=False)
     stock: Mapped[int] = mapped_column(nullable=False)
     valid_from: Mapped[date] = mapped_column(Date, nullable=False)

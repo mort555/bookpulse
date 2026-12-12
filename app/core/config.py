@@ -22,8 +22,12 @@ class Settings(BaseSettings):
     postgres_host: str = Field(default="localhost", repr=False)
 
     # Redis
-    redis_url: str = Field(default="redis://localhost:6379/0", repr=False)
     redis_max_connections: int = 20
+    redis_host: str = Field(default="localhost", repr=False)
+    redis_port: int = Field(default=6379, repr=False)
+    redis_db: int = Field(default=0, repr=False)
+    redis_password: str | None = Field(default=None, repr=False)
+
     # JWT Auth settings
     jwt_secret_key: str = Field(
         default="change-this-secret-key-in-production",
@@ -40,6 +44,10 @@ class Settings(BaseSettings):
             f"postgresql+psycopg://{self.postgres_user}:{self.postgres_password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
         )
+
+    @property
+    def redis_url(self) -> str:
+        return f"redis://:{self.redis_password}@{self.redis_host}:{self.redis_port}/{self.redis_db}"
 
 
 @lru_cache(maxsize=1)

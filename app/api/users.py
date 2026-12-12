@@ -1,22 +1,23 @@
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth_deps import DbSessionDep
+from app.database.cache import RedisClient, get_redis
+from app.database.session import get_db
 from app.models.user import User
 from app.repository.user import UserRepository
 from app.schemas.user import UserCreationSchema, UserResponseSchema, UserUpdateSchema
 from app.services.auth import auth_service
-from app.services.roles import admin_access, admin_or_moderator_access
+from app.services.roles import admin_access, admin_or_manager_access
 
 users_router = APIRouter(prefix="/users", tags=["users"])
-AdminAccessDep = Annotated[User, Depends(admin_access)]
-AdminOrModeratorAccessDep = Annotated[User, Depends(admin_or_moderator_access)]
 
 
 @users_router.get("", response_model=list[UserResponseSchema])
 async def list_users(
-    db: DbSessionDep, _manager_or_admin: AdminOrModeratorAccessDep
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _manager_or_admin: Annotated[UserResponseSchema, Depends(admin_or_manager_access)],
 ) -> list[User]:
     return await UserRepository(db).get_all()
 
@@ -28,8 +29,8 @@ async def list_users(
 )
 async def create_user(
     body: UserCreationSchema,
-    db: DbSessionDep,
-    _manager_or_admin: AdminOrModeratorAccessDep,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _manager_or_admin: Annotated[UserResponseSchema, Depends(admin_or_manager_access)],
 ) -> User:
     hashed_body = body.model_copy(
         update={"password": auth_service.get_password_hash(body.password)}
@@ -41,8 +42,9 @@ async def create_user(
 async def update_user(
     user_id: int,
     body: UserUpdateSchema,
-    db: DbSessionDep,
-    _admin: AdminAccessDep,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _admin: Annotated[UserResponseSchema, Depends(admin_access)],
+    redis: Annotated[RedisClient, Depends(get_redis)],
 ) -> User:
     repository = UserRepository(db)
     user = await repository.get_by_id(user_id)
@@ -52,9 +54,12 @@ async def update_user(
             detail="User not found",
         )
 
+    old_email = user.email
     for field, value in body.model_dump(exclude_unset=True).items():
         setattr(user, field, value)
-    return await repository.update(user)
+    updated_user = await repository.update(user)
+    await redis.delete(f"user:{old_email}")
+    return updated_user
 
 
 @users_router.delete(
@@ -63,8 +68,9 @@ async def update_user(
 )
 async def deactivate_user(
     user_id: int,
-    db: DbSessionDep,
-    _admin: AdminAccessDep,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    _admin: Annotated[UserResponseSchema, Depends(admin_access)],
+    redis: Annotated[RedisClient, Depends(get_redis)],
 ) -> None:
     repository = UserRepository(db)
     user = await repository.get_by_id(user_id)
@@ -76,3 +82,4 @@ async def deactivate_user(
 
     user.is_active = False
     await repository.update(user)
+    await redis.delete(f"user:{user.email}", f"refresh_token:{user.email}")
