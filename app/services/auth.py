@@ -6,6 +6,7 @@ from app.core.config import Settings, get_settings
 from app.core.enum import TokenScope
 from app.database.cache import RedisClient, get_redis
 from app.database.session import get_db
+from app.models.user import User
 from app.schemas.user import UserResponseSchema
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
@@ -119,25 +120,30 @@ class Auth:
         self,
         token: Annotated[str, Depends(oauth2_scheme)],
         db: Annotated[AsyncSession, Depends(get_db)],
-        redis: Annotated[RedisClient, Depends(get_redis)],
-    ) -> UserResponseSchema:
+        cache: Annotated[RedisClient, Depends(get_redis)],
+    ) -> User:
         email = await self.decode_access_token(token)
         cache_key = f"user:{email}"
-        cached_user = await redis.get(cache_key)
-        if cached_user is not None:
-            user = UserResponseSchema.model_validate_json(cached_user)
-        else:
-            from app.repository.user import get_user_by_email
+        cached_user = await cache.get(cache_key)
 
-            db_user = await get_user_by_email(email, db)
+        if cached_user is not None:
+            cached_schema = UserResponseSchema.model_validate_json(cached_user)
+            user = User(**cached_schema.model_dump())
+        else:
+            from app.repository.user import UserRepository
+
+            db_user = await UserRepository(db).get_one_by(email=email)
             if db_user is None:
                 raise self.credentials_exception
-            user = UserResponseSchema.model_validate(db_user)
-            await redis.set(cache_key, user.model_dump_json(), ex=900)
+            user = db_user
+
+            cached_schema = UserResponseSchema.model_validate(user)
+            await cache.set(cache_key, cached_schema.model_dump_json(), ex=900)
 
         if not user.is_active:
-            await redis.delete(cache_key)
+            await cache.delete(cache_key)
             raise self.credentials_exception
+
         return user
 
 

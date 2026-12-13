@@ -17,7 +17,7 @@ users_router = APIRouter(prefix="/users", tags=["users"])
 @users_router.get("", response_model=list[UserResponseSchema])
 async def list_users(
     db: Annotated[AsyncSession, Depends(get_db)],
-    _manager_or_admin: Annotated[UserResponseSchema, Depends(admin_or_manager_access)],
+    user: Annotated[UserResponseSchema, Depends(admin_or_manager_access)],
 ) -> list[User]:
     return await UserRepository(db).get_all()
 
@@ -30,7 +30,7 @@ async def list_users(
 async def create_user(
     body: UserCreationSchema,
     db: Annotated[AsyncSession, Depends(get_db)],
-    _manager_or_admin: Annotated[UserResponseSchema, Depends(admin_or_manager_access)],
+    user: Annotated[UserResponseSchema, Depends(admin_or_manager_access)],
 ) -> User:
     hashed_body = body.model_copy(
         update={"password": auth_service.get_password_hash(body.password)}
@@ -44,7 +44,7 @@ async def update_user(
     body: UserUpdateSchema,
     db: Annotated[AsyncSession, Depends(get_db)],
     _admin: Annotated[UserResponseSchema, Depends(admin_access)],
-    redis: Annotated[RedisClient, Depends(get_redis)],
+    cache: Annotated[RedisClient, Depends(get_redis)],
 ) -> User:
     repository = UserRepository(db)
     user = await repository.get_by_id(user_id)
@@ -58,7 +58,7 @@ async def update_user(
     for field, value in body.model_dump(exclude_unset=True).items():
         setattr(user, field, value)
     updated_user = await repository.update(user)
-    await redis.delete(f"user:{old_email}")
+    await cache.delete(f"user:{old_email}")
     return updated_user
 
 
@@ -70,7 +70,7 @@ async def deactivate_user(
     user_id: int,
     db: Annotated[AsyncSession, Depends(get_db)],
     _admin: Annotated[UserResponseSchema, Depends(admin_access)],
-    redis: Annotated[RedisClient, Depends(get_redis)],
+    cache: Annotated[RedisClient, Depends(get_redis)],
 ) -> None:
     repository = UserRepository(db)
     user = await repository.get_by_id(user_id)
@@ -82,4 +82,4 @@ async def deactivate_user(
 
     user.is_active = False
     await repository.update(user)
-    await redis.delete(f"user:{user.email}", f"refresh_token:{user.email}")
+    await cache.delete(f"user:{user.email}", f"refresh_token:{user.email}")
