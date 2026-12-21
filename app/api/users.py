@@ -3,13 +3,15 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.logging import logger as log
 from app.database.cache import RedisClient, get_redis
 from app.database.session import get_db
 from app.models.user import User
 from app.repository.user import UserRepository
 from app.schemas.user import UserCreationSchema, UserResponseSchema, UserUpdateSchema
+from app.services.audit import write_audit_log
 from app.services.auth import auth_service
-from app.services.roles import admin_access, admin_or_manager_access
+from app.services.roles import admin_access
 
 users_router = APIRouter(prefix="/users", tags=["users"])
 
@@ -17,7 +19,7 @@ users_router = APIRouter(prefix="/users", tags=["users"])
 @users_router.get("", response_model=list[UserResponseSchema])
 async def list_users(
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: Annotated[UserResponseSchema, Depends(admin_or_manager_access)],
+    user: Annotated[UserResponseSchema, Depends(admin_access)],
 ) -> list[User]:
     return await UserRepository(db).get_all()
 
@@ -30,12 +32,25 @@ async def list_users(
 async def create_user(
     body: UserCreationSchema,
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: Annotated[UserResponseSchema, Depends(admin_or_manager_access)],
+    user: Annotated[UserResponseSchema, Depends(admin_access)],
 ) -> User:
     hashed_body = body.model_copy(
         update={"password": auth_service.get_password_hash(body.password)}
     )
-    return await UserRepository(db).create_user(hashed_body, db)
+    new_user = await UserRepository(db).create_user(hashed_body, db)
+    await write_audit_log(
+        db,
+        action="user_create",
+        entity="user",
+        entity_id=new_user.id,
+        user_id=user.id,
+    )
+    log.info(
+        "user_create",
+        actor_user_id=user.id,
+        target_user_id=new_user.id,
+    )
+    return new_user
 
 
 @users_router.patch("/{user_id}", response_model=UserResponseSchema)
@@ -59,6 +74,20 @@ async def update_user(
         setattr(user, field, value)
     updated_user = await repository.update(user)
     await cache.delete(f"user:{old_email}")
+    await write_audit_log(
+        db,
+        action="user_update",
+        entity="user",
+        entity_id=updated_user.id,
+        user_id=_admin.id,
+        details={"updated_fields": list(body.model_dump(exclude_unset=True))},
+    )
+    log.info(
+        "user_update",
+        actor_user_id=_admin.id,
+        target_user_id=updated_user.id,
+        updated_fields=list(body.model_dump(exclude_unset=True)),
+    )
     return updated_user
 
 
@@ -82,4 +111,17 @@ async def deactivate_user(
 
     user.is_active = False
     await repository.update(user)
-    await cache.delete(f"user:{user.email}", f"refresh_token:{user.email}")
+    await cache.delete(f"user:{user.email}")
+    await auth_service.revoke_user_refresh_token(user.id, cache)
+    await write_audit_log(
+        db,
+        action="user_deactivate",
+        entity="user",
+        entity_id=user.id,
+        user_id=_admin.id,
+    )
+    log.info(
+        "user_deactivate",
+        actor_user_id=_admin.id,
+        target_user_id=user.id,
+    )

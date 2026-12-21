@@ -6,6 +6,7 @@ from app.core.config import get_settings
 from app.database.base import Base
 from app.models import *  # noqa: F403, F401
 from sqlalchemy import create_engine, pool
+from sqlalchemy.schema import SchemaItem
 
 config = context.config
 
@@ -17,7 +18,13 @@ target_metadata = Base.metadata
 include_table = os.getenv("ALEMBIC_INCLUDE_TABLE")
 
 
-def include_object(obj, name, type_, reflected, compare_to):
+def include_object(
+    obj: SchemaItem,
+    name: str | None,
+    type_: str,
+    reflected: bool,
+    compare_to: SchemaItem | None,
+) -> bool:
     if include_table is None or type_ != "table":
         return True
     return name == include_table
@@ -25,7 +32,7 @@ def include_object(obj, name, type_, reflected, compare_to):
 
 def run_migrations_offline() -> None:
     context.configure(
-        url=settings.database_url,
+        url=settings.sync_database_url,
         target_metadata=target_metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -39,7 +46,7 @@ def run_migrations_offline() -> None:
 
 def run_migrations_online() -> None:
     connectable = create_engine(
-        settings.database_url,
+        settings.sync_database_url,
         poolclass=pool.NullPool,
     )
 

@@ -1,3 +1,5 @@
+from typing import Any
+
 from app.core.exceptions import EntityAlreadyExistsError
 from app.database.base import Base
 from sqlalchemy import select
@@ -35,7 +37,9 @@ class BaseRepository[ModelType: Base]:
         except Exception as err:
             raise EntityAlreadyExistsError from err
 
-    async def update(self, obj: ModelType) -> ModelType:
+    async def update(self, obj: ModelType, **kwargs: Any) -> ModelType:
+        for key, value in kwargs.items():
+            setattr(obj, key, value)
         await self.db.commit()
         await self.db.refresh(obj)
         return obj

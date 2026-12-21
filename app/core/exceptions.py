@@ -45,6 +45,38 @@ class EntityAlreadyExistsError(DatabaseError):
     detail = "Entity already exists"
 
 
+class AuthenticationError(AppException):
+    """Authentication credentials or token are invalid."""
+
+    label = "AUTHENTICATION_ERROR"
+    status_code = status.HTTP_401_UNAUTHORIZED
+    detail = "Could not validate credentials"
+    headers = {"WWW-Authenticate": "Bearer"}
+
+
+class InvalidTokenScopeError(AuthenticationError):
+    """A token was used for the wrong authentication flow."""
+
+    label = "INVALID_TOKEN_SCOPE"
+    detail = "Invalid scope for token"
+
+
+class AccountAlreadyExistsError(AppException):
+    """An account with the requested identifier already exists."""
+
+    label = "ACCOUNT_ALREADY_EXISTS"
+    status_code = status.HTTP_409_CONFLICT
+    detail = "Account already exists"
+
+
+class InactiveAccountError(AppException):
+    """An inactive account cannot log in."""
+
+    label = "INACTIVE_ACCOUNT"
+    status_code = status.HTTP_403_FORBIDDEN
+    detail = "User is banned and cannot log in"
+
+
 class ServiceError(AppException):
     """An integration, queue, cache, or external service failure."""
 
@@ -71,6 +103,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "error": exc.label,
                 "detail": exc.detail,
             },
+            headers=getattr(exc, "headers", None),
         )
 
     @app.exception_handler(SQLAlchemyError)

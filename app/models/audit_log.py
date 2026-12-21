@@ -17,7 +17,7 @@ class AuditLog(Base):
     )
     action: Mapped[str] = mapped_column(String(150), nullable=False)
     entity: Mapped[str] = mapped_column(String(150), nullable=False)
-    entity_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    entity_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     details: Mapped[dict[str, Any] | list[Any]] = mapped_column(JSONB, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False

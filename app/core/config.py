@@ -1,6 +1,6 @@
 from functools import lru_cache
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,12 +34,31 @@ class Settings(BaseSettings):
         repr=False,
     )
     jwt_algorithm: str = "HS256"
-    access_token_expire_minutes: int = 30
+    access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
     email_token_expire_days: int = 1
 
+    # SMTP
+    mail_username: str = Field(default="", repr=False)
+    mail_password: SecretStr = Field(default=SecretStr(""), repr=False)
+    mail_from: str = Field(default="", repr=False)
+    mail_port: int = Field(default=587, repr=False)
+    mail_server: str = Field(default="", repr=False)
+    mail_from_name: str = "BookPulse"
+    mail_starttls: bool = True
+    mail_ssl_tls: bool = False
+    mail_use_credentials: bool = True
+    mail_validate_certs: bool = True
+
     @property
     def database_url(self) -> str:
+        return (
+            f"postgresql+asyncpg://{self.postgres_user}:{self.postgres_password}"
+            f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
+        )
+
+    @property
+    def sync_database_url(self) -> str:
         return (
             f"postgresql+psycopg://{self.postgres_user}:{self.postgres_password}"
             f"@{self.postgres_host}:{self.postgres_port}/{self.postgres_db}"
