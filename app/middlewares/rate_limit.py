@@ -1,15 +1,29 @@
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from math import ceil
+from time import monotonic
 
+from cachetools import TTLCache
 from fastapi import Request, Response
 from starlette.middleware.base import BaseHTTPMiddleware
 
-from app.database.cache import redis_manager
-from app.database.session import database_manager
-from app.services.audit import write_audit_log
-from app.services.rate_limit import consume_rate_limit, rate_limit_response
+from app.core.exceptions import TooManyRequestsError
 
-_GLOBAL_LIMIT = 120
-_GLOBAL_WINDOW_MS = 60_000
+REQUEST_LIMIT = 120
+WINDOW_SECONDS = 60
+
+
+@dataclass
+class RequestCounter:
+    count: int
+    expires_at: float
+
+
+# Кеш локальний для цього процесу. Запис автоматично зникає через 60 секунд.
+ip_counters: TTLCache[str, RequestCounter] = TTLCache(
+    maxsize=10_000,
+    ttl=WINDOW_SECONDS,
+)
 
 
 class SlidingWindowRateLimitMiddleware(BaseHTTPMiddleware):
@@ -18,40 +32,30 @@ class SlidingWindowRateLimitMiddleware(BaseHTTPMiddleware):
         request: Request,
         call_next: Callable[[Request], Awaitable[Response]],
     ) -> Response:
-        path = request.url.path
+        # Якщо IP недоступна, використовуємо спільне значення "unknown".
         client_ip = request.client.host if request.client else "unknown"
-        key = f"rate_limit:global:{client_ip}"
+        now = monotonic()
 
-        async with redis_manager.session() as redis:
-            retry_after = await consume_rate_limit(
-                redis,
-                key=key,
-                limit=_GLOBAL_LIMIT,
-                window_ms=_GLOBAL_WINDOW_MS,
-            )
+        counter = ip_counters.get(client_ip)
 
-        if retry_after is not None:
-            async with database_manager.session() as db:
-                await write_audit_log(
-                    db,
-                    action="rate_limit_exceeded",
-                    entity="request",
-                    entity_id=None,
-                    user_id=None,
-                    details={
-                        "path": path,
-                        "client_ip": client_ip,
-                        "limit": _GLOBAL_LIMIT,
-                        "window_seconds": _GLOBAL_WINDOW_MS // 1000,
-                        "retry_after": retry_after,
-                    },
-                )
-            return rate_limit_response(
-                client_ip=client_ip,
-                path=path,
-                limit=_GLOBAL_LIMIT,
-                window_ms=_GLOBAL_WINDOW_MS,
-                retry_after=retry_after,
+        if counter is None:
+            # Вікно починається з першого запиту цієї IP.
+            counter = RequestCounter(
+                count=0,
+                expires_at=now + WINDOW_SECONDS,
             )
+            ip_counters[client_ip] = counter
+
+        # Змінюємо об'єкт на місці, щоб не перезапускати його TTL на кожному запиті.
+        counter.count += 1
+
+        # - Після перевищення повертати `429` і заголовок `Retry-After`, який повідомляє, скільки чекати.
+        if counter.count > REQUEST_LIMIT:
+            # Retry-After вимагає цілу кількість секунд, округлюємо вгору.
+            seconds_to_wait = max(1, ceil(counter.expires_at - now))
+            raise TooManyRequestsError(headers={"Retry-After": str(seconds_to_wait)})
 
         return await call_next(request)
+
+
+# дописати ще один middleware, Не більше 5 входів за 15 хвилин на пару email + IP

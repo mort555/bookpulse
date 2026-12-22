@@ -1,7 +1,6 @@
 import secrets
 from datetime import UTC, datetime, timedelta
-from hashlib import sha256
-from typing import Annotated, Any, Protocol, cast
+from typing import Annotated, Any, Protocol
 
 from app.core.config import Settings, get_settings
 from app.core.enum import TokenScope
@@ -15,65 +14,6 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from sqlalchemy.ext.asyncio import AsyncSession
-
-_CONSUME_REFRESH_TOKEN_SCRIPT = """
-local token_key = KEYS[1]
-local current_key = KEYS[2]
-local jti = ARGV[1]
-
-if redis.call("GET", current_key) ~= jti then
-    return 0
-end
-
-if redis.call("DEL", token_key) == 0 then
-    return 0
-end
-
-redis.call("DEL", current_key)
-return 1
-"""
-
-_STORE_REFRESH_TOKEN_SCRIPT = """
-local current_key = KEYS[1]
-local jti = ARGV[1]
-local token_key_prefix = ARGV[2]
-local ttl = tonumber(ARGV[3])
-local previous_jti = redis.call("GET", current_key)
-
-if previous_jti and previous_jti ~= jti then
-    redis.call("DEL", token_key_prefix .. previous_jti)
-end
-
-redis.call("SET", token_key_prefix .. jti, "1", "EX", ttl)
-redis.call("SET", current_key, jti, "EX", ttl)
-return 1
-"""
-
-_REVOKE_CURRENT_REFRESH_TOKEN_SCRIPT = """
-local current_key = KEYS[1]
-local jti = redis.call("GET", current_key)
-
-if not jti then
-    return 0
-end
-
-redis.call("DEL", ARGV[1] .. jti)
-redis.call("DEL", current_key)
-return 1
-"""
-
-_CONSUME_PASSWORD_RESET_TOKEN_SCRIPT = """
-local user_id = redis.call("GET", KEYS[1])
-
-if not user_id then
-    return nil
-end
-
-redis.call("DEL", KEYS[1])
-return user_id
-"""
-
-_PASSWORD_RESET_TOKEN_TTL_SECONDS = 30 * 60
 
 
 class _RedisEvalClient(Protocol):
@@ -167,36 +107,6 @@ class Auth:
             scope=TokenScope.EMAIL,
         )
 
-    async def create_password_reset_token(
-        self, user_id: int, cache: RedisClient
-    ) -> str:
-        token = secrets.token_urlsafe(32)
-        digest = sha256(token.encode("utf-8")).hexdigest()
-        await cache.set(
-            f"pwreset:{digest}",
-            str(user_id),
-            ex=_PASSWORD_RESET_TOKEN_TTL_SECONDS,
-        )
-        return token
-
-    async def consume_password_reset_token(
-        self, token: str, cache: RedisClient
-    ) -> int | None:
-        digest = sha256(token.encode("utf-8")).hexdigest()
-        eval_client = cast(_RedisEvalClient, cache)
-        result = await eval_client.eval(
-            _CONSUME_PASSWORD_RESET_TOKEN_SCRIPT,
-            1,
-            f"pwreset:{digest}",
-        )
-        if result is None:
-            return None
-        return int(result)
-
-    async def delete_password_reset_token(self, token: str, cache: RedisClient) -> None:
-        digest = sha256(token.encode("utf-8")).hexdigest()
-        await cache.delete(f"pwreset:{digest}")
-
     async def decode_email_token(self, token: str) -> str:
         payload = self._decode_token(token, expected_scope="email_token")
         return self._get_sub(payload)
@@ -208,48 +118,6 @@ class Auth:
     async def decode_access_token(self, access_token: str) -> str:
         payload = self._decode_token(access_token, expected_scope=TokenScope.ACCESS)
         return self._get_sub(payload)
-
-    async def store_refresh_token(
-        self, user_id: int, token: str, cache: RedisClient
-    ) -> None:
-        payload = self._decode_token(token, expected_scope=TokenScope.REFRESH)
-        jti = self._get_jti(payload)
-        ttl = self.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60
-        eval_client = cast(_RedisEvalClient, cache)
-        await eval_client.eval(
-            _STORE_REFRESH_TOKEN_SCRIPT,
-            1,
-            f"refresh_current:{user_id}",
-            jti,
-            f"refresh:{user_id}:",
-            ttl,
-        )
-
-    async def consume_refresh_token(
-        self, user_id: int, jti: str, cache: RedisClient
-    ) -> bool:
-        eval_client = cast(_RedisEvalClient, cache)
-        result = await eval_client.eval(
-            _CONSUME_REFRESH_TOKEN_SCRIPT,
-            2,
-            f"refresh:{user_id}:{jti}",
-            f"refresh_current:{user_id}",
-            jti,
-        )
-        return result is not None and bool(int(result))
-
-    async def revoke_user_refresh_token(self, user_id: int, cache: RedisClient) -> None:
-        eval_client = cast(_RedisEvalClient, cache)
-        await eval_client.eval(
-            _REVOKE_CURRENT_REFRESH_TOKEN_SCRIPT,
-            1,
-            f"refresh_current:{user_id}",
-            f"refresh:{user_id}:",
-        )
-
-    async def logout(self, user_id: int, jti: str, cache: RedisClient) -> None:
-        if not await self.consume_refresh_token(user_id, jti, cache):
-            raise AuthenticationError(detail="Invalid refresh token")
 
     async def authenticate_user(
         self,

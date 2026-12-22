@@ -20,7 +20,9 @@ from app.core.logging import logger as log
 from app.database.cache import RedisClient, get_redis
 from app.database.session import get_db
 from app.models.user import User
+from app.models.audit_log import AuditLog
 from app.repository.user import UserRepository
+from app.repository.audit_log import AuditLogRepository
 from app.schemas.token import TokenSchema
 from app.schemas.user import (
     ForgotPasswordSchema,
@@ -53,12 +55,13 @@ async def signup(body: UserCreationSchema, db: DbSessionDep) -> dict[str, str]:
         raise AccountAlreadyExistsError()
     body.password = auth_service.get_password_hash(body.password)
     new_user = await UserRepository(db).create_user(body, db)
-    await write_audit_log(
-        db,
-        action="auth_signup",
-        entity="user",
-        entity_id=new_user.id,
-        user_id=new_user.id,
+    await AuditLogRepository(db).create(
+        AuditLog(
+            action="auth_signup",
+            entity="user",
+            entity_id=new_user.id,
+            user_id=new_user.id,
+        )
     )
     log.info("auth_signup", user_id=new_user.id)
     return {"message": "user was successfully created"}
@@ -71,78 +74,15 @@ async def login(
     db: DbSessionDep,
     cache: CacheDep,
 ) -> dict[str, str] | JSONResponse:
-    client_ip = request.client.host if request.client else "unknown"
     email = str(body.email).strip()
-    email_hash = sha256(email.lower().encode("utf-8")).hexdigest()
-    retry_after = await consume_rate_limit(
-        cache,
-        key=f"rate_limit:login:{client_ip}:{email_hash}",
-        limit=_LOGIN_LIMIT,
-        window_ms=_LOGIN_WINDOW_MS,
-    )
-    if retry_after is not None:
-        await write_audit_log(
-            db,
-            action="rate_limit_exceeded",
-            entity="auth",
-            entity_id=None,
-            user_id=None,
-            details={
-                "scope": "login",
-                "client_ip": client_ip,
-                "email_hash": email_hash,
-                "limit": _LOGIN_LIMIT,
-                "window_seconds": _LOGIN_WINDOW_MS // 1000,
-                "retry_after": retry_after,
-            },
-        )
-        return rate_limit_response(
-            client_ip=client_ip,
-            path=request.url.path,
-            limit=_LOGIN_LIMIT,
-            window_ms=_LOGIN_WINDOW_MS,
-            retry_after=retry_after,
-        )
-
     user = await UserRepository(db).get_one_by(email=email)
     if user is None:
-        await write_audit_log(
-            db,
-            action="auth_login_failure",
-            entity="auth",
-            entity_id=None,
-            user_id=None,
-            details={
-                "reason": "unknown_user",
-                "client_ip": client_ip,
-                "email_hash": email_hash,
-            },
-        )
-        await db.commit()
         log.warning("auth_login_failure", reason="unknown_user")
         raise AuthenticationError(detail="Invalid email")
     if not user.is_active:
-        await write_audit_log(
-            db,
-            action="auth_login_failure",
-            entity="user",
-            entity_id=user.id,
-            user_id=None,
-            details={"reason": "inactive_user"},
-        )
-        await db.commit()
         log.warning("auth_login_failure", reason="inactive_user", user_id=user.id)
         raise InactiveAccountError()
     if not auth_service.verify_password(body.password, user.hashed_password):
-        await write_audit_log(
-            db,
-            action="auth_login_failure",
-            entity="user",
-            entity_id=user.id,
-            user_id=None,
-            details={"reason": "invalid_password"},
-        )
-        await db.commit()
         log.warning("auth_login_failure", reason="invalid_password", user_id=user.id)
         raise AuthenticationError(detail="Invalid password")
     # Generate JWT
