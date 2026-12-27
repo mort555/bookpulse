@@ -39,6 +39,10 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
     email_token_expire_days: int = 1
+    login_attempt_limit: int = 5
+    login_attempt_window_seconds: int = 15 * 60
+    request_limit: int = 120
+    request_window_seconds: int = 60
 
     # SMTP
     mail_username: str = Field(default="", repr=False)

@@ -31,7 +31,7 @@ class BaseRepository[ModelType: Base]:
     async def create(self, obj: ModelType) -> ModelType:
         try:
             self.db.add(obj)
-            await self.db.commit()
+            await self.db.flush()
             await self.db.refresh(obj)
             return obj
         except Exception as err:
@@ -40,7 +40,7 @@ class BaseRepository[ModelType: Base]:
     async def update(self, obj: ModelType, **kwargs: Any) -> ModelType:
         for key, value in kwargs.items():
             setattr(obj, key, value)
-        await self.db.commit()
+        await self.db.flush()
         await self.db.refresh(obj)
         return obj
 

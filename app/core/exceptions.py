@@ -1,4 +1,5 @@
-from typing import Mapping
+from collections.abc import Mapping
+
 import structlog
 from fastapi import FastAPI, Request, status
 from fastapi.exceptions import RequestValidationError
@@ -29,9 +30,7 @@ class AppException(Exception):
         self.status_code = status_code or self.__class__.status_code
         self.detail = detail or self.__class__.detail
         self.headers = (
-            headers
-            if headers is not None
-            else getattr(type(self), "headers", None)
+            headers if headers is not None else getattr(type(self), "headers", None)
         )
         super().__init__(self.detail)
 
@@ -44,7 +43,7 @@ class TooManyRequestsError(AppException):
     detail = "Too many requests"
     headers = {"Retry-After": "60"}  # Default retry after 60 seconds
 
-    
+
 class DatabaseError(AppException):
     """A database or data integrity failure."""
 
@@ -99,7 +98,6 @@ class ServiceError(AppException):
     label = "SERVICE_ERROR"
     status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
     detail = "Service error occurred"
-
 
 
 def register_exception_handlers(app: FastAPI) -> None:

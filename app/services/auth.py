@@ -1,6 +1,6 @@
 import secrets
 from datetime import UTC, datetime, timedelta
-from typing import Annotated, Any, Protocol
+from typing import Annotated, Any
 
 from app.core.config import Settings, get_settings
 from app.core.enum import TokenScope
@@ -14,12 +14,6 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from passlib.context import CryptContext
 from sqlalchemy.ext.asyncio import AsyncSession
-
-
-class _RedisEvalClient(Protocol):
-    async def eval(
-        self, script: str, numkeys: int, *keys_and_args: str | int
-    ) -> int | bytes | None: ...
 
 
 class Auth:

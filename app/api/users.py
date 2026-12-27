@@ -1,15 +1,17 @@
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.enum import AuditAction
 from app.core.logging import logger as log
 from app.database.cache import RedisClient, get_redis
 from app.database.session import get_db
 from app.models.user import User
+from app.repository.audit_log import AuditLogRepository
+from app.repository.token import TokenRepository
 from app.repository.user import UserRepository
 from app.schemas.user import UserCreationSchema, UserResponseSchema, UserUpdateSchema
-from app.services.audit import write_audit_log
 from app.services.auth import auth_service
 from app.services.roles import admin_access
 
@@ -37,10 +39,9 @@ async def create_user(
     hashed_body = body.model_copy(
         update={"password": auth_service.get_password_hash(body.password)}
     )
-    new_user = await UserRepository(db).create_user(hashed_body, db)
-    await write_audit_log(
-        db,
-        action="user_create",
+    new_user = await UserRepository(db).create_user(hashed_body)
+    await AuditLogRepository(db).record_event(
+        action=AuditAction.USER_CREATE,
         entity="user",
         entity_id=new_user.id,
         user_id=user.id,
@@ -70,18 +71,27 @@ async def update_user(
         )
 
     old_email = user.email
-    for field, value in body.model_dump(exclude_unset=True).items():
+    updates = body.model_dump(exclude_unset=True)
+    old_role = user.role
+    for field, value in updates.items():
         setattr(user, field, value)
     updated_user = await repository.update(user)
-    await cache.delete(f"user:{old_email}")
-    await write_audit_log(
-        db,
-        action="user_update",
+    role_changed = "role" in updates and old_role != updated_user.role
+    details: dict[str, Any] = {"updated_fields": list(updates)}
+    action = AuditAction.USER_UPDATE
+    if role_changed:
+        action = AuditAction.USER_ROLE_CHANGED
+        details["old_role"] = old_role.value
+        details["new_role"] = updated_user.role.value
+    await AuditLogRepository(db).record_event(
+        action=action,
         entity="user",
         entity_id=updated_user.id,
         user_id=_admin.id,
-        details={"updated_fields": list(body.model_dump(exclude_unset=True))},
+        details=details,
     )
+    await db.commit()
+    await cache.delete(f"user:{old_email}")
     log.info(
         "user_update",
         actor_user_id=_admin.id,
@@ -111,15 +121,15 @@ async def deactivate_user(
 
     user.is_active = False
     await repository.update(user)
-    await cache.delete(f"user:{user.email}")
-    await auth_service.revoke_user_refresh_token(user.id, cache)
-    await write_audit_log(
-        db,
-        action="user_deactivate",
+    await AuditLogRepository(db).record_event(
+        action=AuditAction.USER_DEACTIVATE,
         entity="user",
         entity_id=user.id,
         user_id=_admin.id,
     )
+    await db.commit()
+    await cache.delete(f"user:{user.email}")
+    await TokenRepository(cache).revoke_current_refresh_jti(user.id)
     log.info(
         "user_deactivate",
         actor_user_id=_admin.id,

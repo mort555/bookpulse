@@ -24,7 +24,7 @@ async def create_admin(username: str, email: str, password: str) -> User:
     )
     try:
         async with database_manager.session() as db:
-            user = await UserRepository(db).create_admin(body, db)
+            user = await UserRepository(db).create_admin(body)
         logger.info("Created admin user %s", user.email)
         return user
     finally:
