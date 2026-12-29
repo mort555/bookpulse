@@ -1,6 +1,8 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import ClassVar
 
+from cachetools import TTLCache
 from fastapi_mail import ConnectionConfig
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -39,10 +41,16 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = 15
     refresh_token_expire_days: int = 7
     email_token_expire_days: int = 1
+    password_reset_token_ttl_seconds: int = 30 * 60
     login_attempt_limit: int = 5
     login_attempt_window_seconds: int = 15 * 60
     request_limit: int = 120
     request_window_seconds: int = 60
+
+    login_attempts_cache: ClassVar[TTLCache[tuple[str, str], list[float]]] = TTLCache(
+        maxsize=10_000,
+        ttl=15 * 60,
+    )
 
     # SMTP
     mail_username: str = Field(default="", repr=False)
@@ -73,7 +81,7 @@ class Settings(BaseSettings):
     @property
     def redis_url(self) -> str:
         return f"redis://:{self.redis_password}@{self.redis_host}:{self.redis_port}/{self.redis_db}"
-    
+
     @property
     def email_configuration(self):
         return ConnectionConfig(

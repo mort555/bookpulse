@@ -16,15 +16,13 @@ from app.core.exceptions import (
     AccountAlreadyExistsError,
     AuthenticationError,
     InactiveAccountError,
-    TooManyRequestsError,
 )
 from app.core.logging import logger as log
 from app.database.cache import RedisClient, get_redis
 from app.database.session import get_db
 from app.models.user import User
 from app.repository.audit_log import AuditLogRepository
-from app.repository.rate_limit import RateLimitRepository
-from app.repository.token import TokenRepository
+from app.repository.cache import CacheRepository
 from app.repository.user import UserRepository
 from app.schemas.token import TokenSchema
 from app.schemas.user import (
@@ -36,6 +34,7 @@ from app.schemas.user import (
 )
 from app.services.auth import auth_service
 from app.services.email import send_password_reset_email
+from app.utils.rate_limiter import rate_limit_decorator
 
 auth_router = APIRouter(prefix="/auth", tags=["auth"])
 get_refresh_token = HTTPBearer(auto_error=False)
@@ -44,7 +43,7 @@ CacheDep = Annotated[RedisClient, Depends(get_redis)]
 RefreshCredentialsDep = Annotated[
     HTTPAuthorizationCredentials | None, Depends(get_refresh_token)
 ]
-CurrentUserDep = Annotated[UserResponseSchema, Depends(auth_service.authenticate_user)]
+CurrentUserDep = Annotated[User, Depends(auth_service.authenticate_user)]
 
 
 async def _record_login_failure(
@@ -87,24 +86,19 @@ async def signup(body: UserCreationSchema, db: DbSessionDep) -> dict[str, str]:
 
 
 @auth_router.post("/login", response_model=TokenSchema)
+@rate_limit_decorator(
+    login_attempts_cache=get_settings().login_attempts_cache,
+    max_attempts=get_settings().login_attempt_limit,
+    window_seconds=get_settings().login_attempt_window_seconds,
+    error_message="Забагато спроб входу. Спробуйте пізніше.",
+)
 async def login(
     body: UserLoginSchema,
     request: Request,
     db: DbSessionDep,
-    cache: CacheDep,
 ) -> dict[str, str]:
     email = str(body.email).strip().lower()
-    email_hash = sha256(email.encode("utf-8")).hexdigest()
     client_ip = request.client.host if request.client else "unknown"
-    settings = get_settings()
-    login_key = sha256(f"{email}\0{client_ip}".encode()).hexdigest()
-    retry_after = await RateLimitRepository(cache).consume(
-        f"rate_limit:sliding:login:{login_key}",
-        limit=settings.login_attempt_limit,
-        window_seconds=settings.login_attempt_window_seconds,
-    )
-    if retry_after is not None:
-        raise TooManyRequestsError(headers={"Retry-After": str(retry_after)})
 
     user = await UserRepository(db).get_one_by(email=email)
     if user is None:
@@ -140,12 +134,6 @@ async def login(
     # Generate JWT
     access_token = await auth_service.create_access_token(email=user.email)
     refresh_token = await auth_service.create_refresh_token(email=user.email)
-    _, refresh_jti = await auth_service.decode_refresh_token(refresh_token)
-    await TokenRepository(cache).store_refresh_jti(
-        user.id,
-        refresh_jti,
-        ttl_seconds=auth_service.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
-    )
     await AuditLogRepository(db).record_event(
         action=AuditAction.AUTH_LOGIN_SUCCESS,
         entity="user",
@@ -165,30 +153,19 @@ async def login(
 async def refresh_token(
     credentials: RefreshCredentialsDep,
     db: DbSessionDep,
-    cache: CacheDep,
 ) -> dict[str, str]:
     if credentials is None:
         raise AuthenticationError(detail="Invalid refresh token")
     token = credentials.credentials
-    email, jti = await auth_service.decode_refresh_token(token)
-    token_repository = TokenRepository(cache)
+    email = await auth_service.decode_refresh_token(token)
     user: User | None = await UserRepository(db).get_one_by(email=email)
     if user is None:
         raise AuthenticationError(detail="Invalid refresh token")
     if not user.is_active:
-        await token_repository.consume_refresh_jti(user.id, jti)
         raise AuthenticationError(detail="Invalid refresh token")
 
+    new_refresh_token = await auth_service.update_refresh_token(email, token)
     access_token = await auth_service.create_access_token(email=email)
-    new_refresh_token = await auth_service.create_refresh_token(email=email)
-    _, new_refresh_jti = await auth_service.decode_refresh_token(new_refresh_token)
-    if not await token_repository.rotate_refresh_jti(
-        user.id,
-        jti,
-        new_refresh_jti,
-        ttl_seconds=auth_service.REFRESH_TOKEN_EXPIRE_DAYS * 24 * 60 * 60,
-    ):
-        raise AuthenticationError(detail="Invalid refresh token")
     await AuditLogRepository(db).record_event(
         action=AuditAction.AUTH_REFRESH_SUCCESS,
         entity="user",
@@ -211,11 +188,12 @@ async def logout(
 ) -> None:
     if credentials is None:
         raise AuthenticationError(detail="Invalid refresh token")
-    email, jti = await auth_service.decode_refresh_token(credentials.credentials)
+    email = await auth_service.decode_refresh_token(credentials.credentials)
+    jti = auth_service.get_jti(credentials.credentials)
+    if not await CacheRepository(cache).delete_if_exists(f"refresh:{email}:{jti}"):
+        raise AuthenticationError(detail="Invalid refresh token")
     user = await UserRepository(db).get_one_by(email=email)
     if user is None:
-        raise AuthenticationError(detail="Invalid refresh token")
-    if not await TokenRepository(cache).consume_refresh_jti(user.id, jti):
         raise AuthenticationError(detail="Invalid refresh token")
     await AuditLogRepository(db).record_event(
         action=AuditAction.AUTH_LOGOUT,
@@ -229,7 +207,7 @@ async def logout(
 @auth_router.get("/me", response_model=UserResponseSchema)
 async def get_me(
     current_user: CurrentUserDep,
-) -> UserResponseSchema:
+) -> User:
     return current_user
 
 
@@ -240,7 +218,6 @@ async def forgot_password(
     cache: CacheDep,
 ) -> dict[str, str]:
     email = str(body.email).strip().lower()
-    email_hash = sha256(email.encode("utf-8")).hexdigest()
     user = await UserRepository(db).get_one_by(email=email)
 
     await AuditLogRepository(db).record_event(
@@ -252,11 +229,11 @@ async def forgot_password(
     )
 
     if user is not None and user.is_active:
-        token = await TokenRepository(cache).create_password_reset_token(user.id)
+        token = await auth_service.create_password_reset_token(email=email)
         try:
             await send_password_reset_email(user.email, user.username, token)
         except (ConnectionErrors, SMTPException) as error:
-            await TokenRepository(cache).delete_password_reset_token(token)
+            await auth_service.revoke_all_password_reset_tokens(email=user.email)
             log.error(
                 "password_reset_email_failed",
                 user_id=user.id,
@@ -274,12 +251,10 @@ async def reset_password(
     db: DbSessionDep,
     cache: CacheDep,
 ) -> dict[str, str]:
-    token_repository = TokenRepository(cache)
-    user_id = await token_repository.consume_password_reset_token(body.token)
-    if user_id is None:
-        raise AuthenticationError(detail="Invalid or expired reset token")
+    email = await auth_service.decode_password_reset_token(body.token)
+    await auth_service.revoke_all_password_reset_tokens(email=email)
 
-    user = await UserRepository(db).get_by_id(user_id)
+    user = await UserRepository(db).get_one_by(email=email)
     if user is None or not user.is_active:
         raise AuthenticationError(detail="Invalid or expired reset token")
 
@@ -291,8 +266,8 @@ async def reset_password(
         entity_id=updated_user.id,
         user_id=updated_user.id,
     )
+    await CacheRepository(cache).delete_if_exists(f"user:{updated_user.email}")
+    await auth_service.revoke_all_refresh_tokens(email=updated_user.email)
     await db.commit()
-    await cache.delete(f"user:{updated_user.email}")
-    await token_repository.revoke_current_refresh_jti(updated_user.id)
     log.info("password_reset", user_id=updated_user.id)
     return {"message": "Password was reset successfully"}

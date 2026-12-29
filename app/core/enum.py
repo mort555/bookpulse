@@ -26,4 +26,5 @@ class AuditAction(StrEnum):
 class TokenScope(StrEnum):
     ACCESS = "access"
     REFRESH = "refresh"
-    EMAIL = "email"
+    FORGOT_PASSWORD = "forgot_password"
+

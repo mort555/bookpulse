@@ -9,7 +9,7 @@ from app.database.cache import RedisClient, get_redis
 from app.database.session import get_db
 from app.models.user import User
 from app.repository.audit_log import AuditLogRepository
-from app.repository.token import TokenRepository
+from app.repository.cache import CacheRepository
 from app.repository.user import UserRepository
 from app.schemas.user import UserCreationSchema, UserResponseSchema, UserUpdateSchema
 from app.services.auth import auth_service
@@ -18,10 +18,11 @@ from app.services.roles import admin_access
 users_router = APIRouter(prefix="/users", tags=["users"])
 
 
-@users_router.get("", response_model=list[UserResponseSchema])
+@users_router.get(
+    "", response_model=list[UserResponseSchema], dependencies=[Depends(admin_access)]
+)
 async def list_users(
     db: Annotated[AsyncSession, Depends(get_db)],
-    user: Annotated[UserResponseSchema, Depends(admin_access)],
 ) -> list[User]:
     return await UserRepository(db).get_all()
 
@@ -90,8 +91,10 @@ async def update_user(
         user_id=_admin.id,
         details=details,
     )
-    await db.commit()
     await cache.delete(f"user:{old_email}")
+    if old_email != updated_user.email:
+        await CacheRepository(cache).delete_keys_by_pattern(f"refresh:{old_email}:*")
+    await db.commit()
     log.info(
         "user_update",
         actor_user_id=_admin.id,
@@ -127,9 +130,9 @@ async def deactivate_user(
         entity_id=user.id,
         user_id=_admin.id,
     )
-    await db.commit()
     await cache.delete(f"user:{user.email}")
-    await TokenRepository(cache).revoke_current_refresh_jti(user.id)
+    await CacheRepository(cache).delete_keys_by_pattern(f"refresh:{user.email}:*")
+    await db.commit()
     log.info(
         "user_deactivate",
         actor_user_id=_admin.id,
