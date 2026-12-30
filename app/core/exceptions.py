@@ -99,6 +99,12 @@ class ServiceError(AppException):
     status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
     detail = "Service error occurred"
 
+class EmailServiceError(ServiceError):
+    """An error occurred while sending an email."""
+
+    label = "EMAIL_SERVICE_ERROR"
+    status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
+    detail = "Failed to send email"
 
 def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppException)

@@ -2,6 +2,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.core.enum import AuditAction
+from app.database.base import Base
 from app.models.audit_log import AuditLog
 from app.repository.base import BaseRepository
 from sqlalchemy import select
@@ -14,14 +15,14 @@ class AuditLogRepository(BaseRepository[AuditLog]):
         self,
         *,
         action: AuditAction,
-        entity: str,
+        entity: Base,
         entity_id: int | None,
         user_id: int | None,
         details: dict[str, Any] | None = None,
     ) -> AuditLog:
         audit_log = AuditLog(
             action=action.value,
-            entity=entity,
+            entity=type(entity).__name__,
             entity_id=entity_id,
             user_id=user_id,
             details=details,
