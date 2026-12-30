@@ -87,7 +87,7 @@ async def signup(body: UserCreationSchema, db: DbSessionDep) -> dict[str, str]:
 
 @auth_router.post("/login", response_model=TokenSchema)
 @rate_limit_decorator(
-    login_attempts_cache=get_settings().login_attempts_cache,
+    attempts_cache=get_settings().login_attempts_cache,
     max_attempts=get_settings().login_attempt_limit,
     window_seconds=get_settings().login_attempt_window_seconds,
     error_message="Забагато спроб входу. Спробуйте пізніше.",

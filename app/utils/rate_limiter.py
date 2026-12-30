@@ -11,7 +11,7 @@ from fastapi import Request
 
 
 def rate_limit_decorator(
-    login_attempts_cache: TTLCache[tuple[str, str], list[float]],
+    attempts_cache: TTLCache[tuple[str, str], list[float]],
     max_attempts: int,
     window_seconds: int,
     error_message: str,
@@ -26,7 +26,7 @@ def rate_limit_decorator(
             email = body.email.strip().lower()
             key = (email, ip)
             now = monotonic()
-            attempts = login_attempts_cache.get(key, [])
+            attempts = attempts_cache.get(key, [])
             attempts = [
                 attempt for attempt in attempts if now - attempt < window_seconds
             ]
@@ -42,7 +42,7 @@ def rate_limit_decorator(
                 )
 
             attempts.append(now)
-            login_attempts_cache[key] = attempts
+            attempts_cache[key] = attempts
             return await func(*args, **kwargs)
 
         return wrapper
